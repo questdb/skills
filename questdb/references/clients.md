@@ -45,6 +45,11 @@ wss::addr=node-a:9000,node-b:9000;sf_dir=/var/lib/app/qdb-sf;sender_id=ingest-1;
 - Auto-flush defaults (Python): 1,000 rows or 100 ms, checked on `row()`, no
   background timer. Keys: `auto_flush_rows`, `auto_flush_interval`,
   `auto_flush=off`.
+- Query timeout (10.3+): `query_timeout_ms=5000;` sets a per-query default
+  (0 = the server's `query.timeout`); Java also takes one per call. On expiry
+  the query fails with a timeout status and the connection stays open. Go
+  and .NET do not support it yet; ingest senders ignore the key, so one
+  string serves both directions.
 
 ### Exactly-once
 
@@ -265,6 +270,17 @@ curl -G --data-urlencode "query=SELECT * FROM trades LIMIT 5" \
   `Authorization: Bearer <token>` on Enterprise.
 - Use `--data-urlencode` rather than hand-encoding the query.
 - Other endpoints: `/imp` (POST multipart CSV import), `/exp` (GET, CSV or Parquet export).
+- **Browser apps (10.3+):** a page on another origin that calls the REST API
+  gets `403 cross-site browser request rejected` unless its exact origin is in
+  `http.browser.allowed.origins` (`https://app.example.com`). No CORS headers
+  are added: serve the app from the same origin or a reverse proxy when you
+  can. Scripts and client libraries are not affected.
+- **Host names (10.3+):** without HTTP authentication, a request to a host
+  name that is not an IP, `localhost`, a single-label name (a Docker service)
+  or under `.local`, `.internal`, `.test` gets `403 host name rejected`, for
+  every client (REST, QWP, ILP, Prometheus). List custom names in
+  `http.allowed.hosts` (`questdb.example.com,.corp.example.com`). Behind a
+  reverse proxy, preserve `Host` (nginx `proxy_set_header Host $http_host;`).
 
 ## PGWire
 

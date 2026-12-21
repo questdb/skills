@@ -2,7 +2,7 @@
 
 Teaches coding agents (Claude Code, Codex and others) to write correct QuestDB
 SQL and client code, and to build live dashboards in the QuestDB Web Console.
-Last updated for QuestDB 10.2 and QuestDB Enterprise 4.2. See the
+Last updated for QuestDB 10.4 and QuestDB Enterprise 5.0. See the
 [release notes](https://questdb.com/release-notes/) and the
 [docs changelog](https://questdb.com/docs/changelog/) for later changes.
 
