@@ -26,14 +26,29 @@ downgrading a server, or when SQL that worked on one version fails on another,
 read the [upgrade guide](https://questdb.com/docs/operations/upgrade.md): it
 lists each release's breaking changes, what to check first, and how to go back.
 
-**Check that this skill is current.** The first time you reach a QuestDB
-server in a session, run `SELECT build()` (`Build Information: QuestDB 10.4.0,
-...`). Open source numbers are 10.x and later; Enterprise uses its own 4.x and
-5.x numbers. If the server is newer than this skill (open source above 10.4,
-Enterprise above 5.0), tell the user once: "This QuestDB skill was written for
-10.4 / Enterprise 5.0 and your server runs <version>; update it with
-`npx skills add questdb/skills`." Then carry on, and check the release notes
-for anything this skill does not cover.
+**Check the server version.** The first time you reach a QuestDB server in a
+session, run `SELECT build()` (`Build Information: QuestDB 10.4.0, ...`) and
+keep the result. Open source numbers are 10.x and later; Enterprise uses its
+own 4.x and 5.x numbers.
+
+- **Server newer than this skill** (open source above 10.4, Enterprise above
+  5.0): tell the user once: "This QuestDB skill was written for 10.4 /
+  Enterprise 5.0 and your server runs <version>; update it with
+  `npx skills add questdb/skills`." Then carry on, and check the release notes
+  for anything this skill does not cover.
+- **Server older than a feature you plan to use:** features marked "since X",
+  "X+", "(X)" or with an Enterprise version need at least that version.
+  Compare before writing the SQL. If the server is older, do not use the
+  feature: tell the user which version adds it, use the older way where this
+  skill gives one (for a view, drop and recreate instead of `ALTER`), and point
+  to the upgrade guide if they want to upgrade.
+- **Unmarked features on an older server:** check against the server before
+  relying on them: `SELECT name FROM functions() WHERE name = '...'` for a
+  function, `validate_query` (QuestDB MCP server) or one test run for
+  syntax.
+- **A documented statement fails with a parse error, or a function is
+  missing:** the server is probably too old. Find the version that added it in
+  the release notes, tell the user, and offer the alternative.
 
 ## How to Use This Skill
 
