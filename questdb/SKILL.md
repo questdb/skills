@@ -24,6 +24,15 @@ downgrading a server, or when SQL that worked on one version fails on another,
 read the [upgrade guide](https://questdb.com/docs/operations/upgrade.md): it
 lists each release's breaking changes, what to check first, and how to go back.
 
+**Check that this skill is current.** The first time you reach a QuestDB
+server in a session, run `SELECT build()` (`Build Information: QuestDB 10.4.0,
+...`). Open source numbers are 10.x and later; Enterprise uses its own 4.x and
+5.x numbers. If the server is newer than this skill (open source above 10.4,
+Enterprise above 5.0), tell the user once: "This QuestDB skill was written for
+10.4 / Enterprise 5.0 and your server runs <version>; update it with
+`npx skills add questdb/skills`." Then carry on, and check the release notes
+for anything this skill does not cover.
+
 ## How to Use This Skill
 
 This file has the rules and syntax you need for most tasks. Read a reference

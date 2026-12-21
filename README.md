@@ -14,8 +14,10 @@ Last updated for QuestDB 10.4 and QuestDB Enterprise 5.0. See the
 npx skills add questdb/skills
 ```
 
-This installs the skill globally for Claude Code. To install it for a specific
-project only, run the command from the project directory with the --local flag.
+This installs the skill globally for Claude Code. Run the same command again to
+update it; the agent suggests this when your server is newer than the skill.
+To install it for a specific project only, run the command from the project
+directory with the --local flag.
 
 #### Manual copy
 
