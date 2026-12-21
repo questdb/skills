@@ -12,6 +12,8 @@ description: >
   monitoring a QuestDB instance with sys.metrics. QuestDB extends SQL with
   time-series keywords and standard PostgreSQL patterns often fail, so read
   this skill before writing QuestDB SQL or client code.
+metadata:
+  version: "2026.12.21"
 ---
 
 # QuestDB Skill

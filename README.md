@@ -15,9 +15,14 @@ npx skills add questdb/skills
 ```
 
 This installs the skill globally for Claude Code. Run the same command again to
-update it; the agent suggests this when your server is newer than the skill.
-To install it for a specific project only, run the command from the project
-directory with the --local flag.
+update it; the agent suggests this when your server is newer than the skill,
+or when the QuestDB MCP server reports a newer skill release. To install it
+for a specific project only, run the command from the project directory with
+the --local flag.
+
+When you change the skill, bump `metadata.version` in `questdb/SKILL.md` (the
+release date, `YYYY.MM.DD`). The QuestDB MCP server reads it from this
+repository's main branch to tell users their copy is out of date.
 
 #### Manual copy
 
