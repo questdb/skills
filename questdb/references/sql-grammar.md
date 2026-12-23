@@ -79,10 +79,11 @@ omitted.
 | `STORAGE POLICY` | Enterprise tiering: `TO PARQUET`, `TO REMOTE`, `DROP LOCAL`, `DROP REMOTE` |
 | `FORMAT` | `FORMAT PARQUET` / `NATIVE` partitions; `ALTER TABLE t SET FORMAT ...` |
 | `CONVERT PARTITION` | `ALTER TABLE t CONVERT PARTITION TO PARQUET WHERE ...` |
-| `PARTITION` | `PARTITION BY HOUR\|DAY\|WEEK\|MONTH\|YEAR\|NONE` |
+| `PARTITION` | `PARTITION BY 5\|10\|15\|20\|30 MINUTES` (10.3+), `HOUR\|DAY\|WEEK\|MONTH\|YEAR\|NONE` |
 | `INDEX` | `INDEX`, `INDEX TYPE POSTING INCLUDE (...)`; no CREATE INDEX |
-| `DETACH` / `ATTACH` / `DROP PARTITION` | Partition management |
-| `SQUASH` | Merge partition splits |
+| `DROP PARTITION` | `ALTER TABLE t DROP PARTITION LIST '2026-12-11T0915'` or `WHERE ts < ...` |
+| `SQUASH` | `SQUASH PARTITIONS`: merge splits and merge-append pieces into the standard layout |
+| `COMPACT` | Enterprise 5.0: `ALTER TABLE t COMPACT [BASE\|RESIDUAL] PARTITION LIST ...` folds late rows in cold storage |
 | `RESUME WAL` / `SUSPEND WAL` / `REBASE WAL` | WAL apply control |
 | `SHOW CREATE` | `SHOW CREATE TABLE / MATERIALIZED VIEW / LIVE VIEW / DATABASE` |
 
@@ -91,7 +92,7 @@ omitted.
 |---------|---------|
 | `EXPLAIN` | Query plan (`EXPLAIN SELECT ...`) |
 | `CANCEL QUERY` | `CANCEL QUERY <id>` from `query_activity()` |
-| `TRUNCATE` / `UPDATE` | `TRUNCATE TABLE t`; `UPDATE` works but not on the designated timestamp or Parquet partitions |
+| `TRUNCATE` / `UPDATE` | `TRUNCATE TABLE t`; `UPDATE` works but not on the designated timestamp, nor on a table with any Parquet or cold storage Delta partition |
 | `COPY` | Server-side CSV import `COPY t FROM 'file.csv' WITH HEADER true`; export `COPY (SELECT ...) TO 'dir' WITH FORMAT PARQUET` |
 | `CHECKPOINT` / `SNAPSHOT` | `CHECKPOINT CREATE` / `RELEASE` for file-system backups |
 | `BACKUP` | Enterprise `BACKUP DATABASE` / `BACKUP ABORT` |
@@ -153,11 +154,14 @@ categories, status codes) - it is indexed and much faster than VARCHAR.
 ### Finance / Market Data
 
 Native builtins for order book and execution analysis. **Use these instead of
-manual formulas when they fit.**
+manual formulas when they fit.** The exception is VWAP: the server has an
+undocumented `vwap()`, but do not use it. Compute VWAP with cumulative sums,
+`sum(price * volume) OVER w / sum(volume) OVER w`, as in
+`cookbook/sql/finance/vwap.md` (typical price `(high + low + close) / 3` from
+OHLC candles, `WINDOW w AS (PARTITION BY symbol ORDER BY timestamp)`).
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
-| `vwap` | `vwap(price, volume)` | Volume-weighted average price (aggregate). Works on 10.2, not on the docs' finance page, which uses window functions. |
 | `twap` | `twap(price, timestamp)` | Time-weighted average price using step-function integration (aggregate). Supports SAMPLE BY + FILL. |
 | `mid` | `mid(bid, ask)` | Midpoint of bid and ask. Returns NULL if either is NaN/NULL. |
 | `spread` | `spread(bid, ask)` | Bid-ask spread (`ask - bid`) |
@@ -174,7 +178,7 @@ manual formulas when they fit.**
 |----------|-------------|
 | `avg(x)` | Arithmetic mean |
 | `count()` / `count(col)` | Row count / non-NULL count |
-| `count_distinct(col)` | Exact distinct count (use instead of `COUNT(DISTINCT col)`) |
+| `count(DISTINCT col)` | Exact distinct count (legacy name `count_distinct(col)`). With keys, rejects DOUBLE, FLOAT and DECIMAL |
 | `sum(x)` | Sum |
 | `min(x)` / `max(x)` | Minimum / maximum |
 | `first(x)` / `last(x)` | First / last value by designated timestamp |

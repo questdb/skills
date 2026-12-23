@@ -40,7 +40,7 @@ use it directly instead of the `sqrt(avg(x*x) - avg(x)^2)` formula below
 
 Time filters below use TICK strings stored in `DECLARE` variables
 (`@lookback := '$now - 1M..$now'`). In a Web Console notebook, replace them
-with the notebook's `@timeFilter` or its own variables. For a live,
+with notebook variables (`@lookback`). For a live,
 per-row-maintained version of SMA, Bollinger or EMA, see live views in
 `views-and-storage.md`.
 

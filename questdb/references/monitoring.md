@@ -134,12 +134,13 @@ in a CTE, then join it to the longer series.
 |----------|-----|
 | `tables()` | In-memory table list: WAL lag (`wal_txn - table_txn`), `wal_pending_row_count`, `table_suspended`, memory pressure, write amplification, TTL, dedup. Preferred for health checks. |
 | `wal_tables()` | Per-table WAL state from disk, with `suspended`, `errorTag`, `errorMessage`, `memoryPressure` |
-| `table_partitions('t')` / `SHOW PARTITIONS FROM t` | Partition sizes, row counts, `isParquet`, `deadRows`, `pieceCount` |
+| `table_partitions('t')` / `SHOW PARTITIONS FROM t` | Partition sizes, row counts, `isParquet`; merge-append state `deadRows`, `pieceCount`, `lastWriteTimestamp` (appended last: bind by name) |
 | `table_storage()` | Disk usage per table |
 | `query_activity()` | Running queries: `query_id`, `username`, `state`, `memory_used`, `memory_limit`, `query`. Cancel with `CANCEL QUERY id` |
 | `materialized_views()` / `live_views()` / `views()` | View status, lag, invalidation reason |
 | `memory_metrics()`, `reader_pool()`, `writer_pool()` | Memory and pools |
-| `storage_policies`, `table_cold_partitions('t')` | Enterprise storage tiers |
+| `storage_policies`, `table_cold_partitions('t')`, `cold_storage_compactions()` | Enterprise storage tiers; cold partition `state` is `pending`, `active`, `deleting` or `unknown` (5.0) |
+| `sys.acl_audit_log` | Enterprise: every access control change, with `session_principal`, `effective_principal`, `statement_text` (4.2.1+) |
 | `resource_groups()`, `node_role()` | Enterprise workload groups, replication role |
 
 ```sql

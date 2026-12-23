@@ -2,9 +2,15 @@
 
 The preferred way to build QuestDB dashboards is a **Web Console notebook**,
 authored by the agent through the QuestDB MCP server. Notebooks combine SQL,
-markdown and charts, refresh live per cell, take variables and a time range,
-and need no extra service (no Grafana, no datasource, no plugin). Use Grafana
-only when the user asks for it (see `grafana.md`).
+markdown, charts and dashboard panels, refresh live per cell, take variables
+that a click on a chart can set, and need no extra service (no Grafana, no
+datasource, no plugin). Use Grafana only when the user asks for it (see
+`grafana.md`).
+
+This file describes the console shipped with QuestDB 10.3 and later. If your tool list
+has no `set_cell_visual`, the console is older: only the preset chart types
+up to `candlestick` exist, and there are no panels, formats, click filters
+or chart sync.
 
 Docs: `https://questdb.com/docs/getting-started/web-console/mcp-server.md`,
 `.../web-console/notebooks/overview.md` (also `cells`, `charts`, `variables`,
@@ -21,16 +27,18 @@ Cursor, OpenCode and Gemini CLI and writes their MCP config:
 npx @questdb/mcp-server-questdb@latest setup
 ```
 
-The console shows the exact pinned version to use in its MCP status pill.
-The old package name `@questdb/mcp-bridge` is obsolete. Manual config
-(`.mcp.json` in the project root):
+The console's MCP status pill shows the version to pin
+(`@questdb/mcp-server-questdb@<version>`); prefer it over `@latest`. The old
+package name `@questdb/mcp-bridge` is obsolete. Manual config (`.mcp.json` in
+the project root):
 
 ```json
 {"mcpServers":{"questdb":{"command":"npx","args":["-y","@questdb/mcp-server-questdb@latest"]}}}
 ```
 
-The Web Console must be open in a browser (default `http://127.0.0.1:9000`,
-override with the `CONSOLE_ORIGIN` env var). Pairing, every session:
+The console URL defaults to `http://127.0.0.1:9000` (override with the
+`CONSOLE_ORIGIN` env var; `MCP_BRIDGE_PORT` fixes the bridge port). Pairing
+opens the console in the default browser if needed. Every session:
 
 1. Call `get_pairing_credentials`.
 2. Show its `userMessage` to the user **verbatim** (deep link plus ws_url and
@@ -66,20 +74,25 @@ turn; a freshness gate applies), `create_notebook(label)` (always opens in the
 background), `activate_notebook` / `activate_tab` (only after the user agrees),
 `duplicate_notebook`, `get_notebook_state`, `list_cells`, `get_cell`.
 
-Tabs (newer consoles): `rename_tab`, `archive_tab` (close, reversible),
-`restore_tab`, `delete_tab` (permanent, only when the user asks). Older
-consoles have `delete_notebook` instead. Use whichever your tool list shows.
+Tabs: `rename_tab`, `archive_tab` (close, reversible), `restore_tab`,
+`delete_tab` (permanent, only when the user asks). Older consoles have
+`delete_notebook` instead. Use whichever your tool list shows.
 
 Cells: `add_cell`, `update_cell`, `delete_cell`, `move_cell_up/down`,
 `duplicate_cell`, `run_cell`, `set_cell_name` (also the chart title),
 `set_cell_mode` (`run` = table, `draw` = chart), `set_cell_chart_config`,
+`set_cell_visual` (panels), `set_cell_custom_chart` (raw ECharts),
+`set_cell_formats`, `set_cell_interactions` (click to filter),
 `set_cell_highlight_config`, `set_cell_autorefresh`,
-`set_notebook_autorefresh`, `set_layout_mode`, `set_cell_layout`,
-`set_cell_dimensions`, `set_cell_maximized`.
+`set_notebook_autorefresh`, `set_notebook_chart_sync`, `set_notebook_mode`,
+`set_layout_mode`, `set_cell_layout`, `set_cell_dimensions`,
+`set_cell_maximized`, `get_cell_image` (PNG of a drawn cell plus a
+`render_report`; needs `read`).
 
 **Build a whole dashboard with one `apply_notebook_state` call.** It is a full
-PUT of the notebook: cells, names, modes, chart configs, highlight rules, grid
-positions, per-cell refresh, variables and the refresh default.
+PUT of the notebook: cells, names, modes, chart configs, visuals, formats,
+interactions, highlight rules, grid positions, per-cell refresh, variables,
+the refresh default, `chart_sync` and `notebook_mode`.
 
 ### Rules That Bite
 
@@ -101,10 +114,13 @@ positions, per-cell refresh, variables and the refresh default.
 - **Nothing polls until a refresh value is set.** Set
   `auto_refresh_default` (or `set_notebook_autorefresh`) on every live
   dashboard.
+- After drawing, `get_cell` returns a `render_report` (drawing problems,
+  per-statement `ok|empty|error`); read it instead of assuming the chart works.
 - Grid layout is 12 columns: `grid: {x, y, w}` with `w` 1-12. Height comes
-  from `editor_height` / `result_height` (charts need `result_height` >= 296,
-  tables >= 100). Use `view: "result"` to hide editors on a dashboard; never
-  send `view: "editor"` to an existing cell, it discards its result.
+  from `editor_height` / `result_height` (preset charts need
+  `result_height` >= 296; panels, custom charts and tables >= 100). Use
+  `view: "result"` to hide editors on a dashboard; never send
+  `view: "editor"` to an existing cell, it discards its result.
 - Markdown cells: `type: "markdown"`, the value is markdown, `mode` and
   `chart_config` must be null. `editor_height: 86` gives a clean title cell.
 - Limits: 200 cells per notebook, 100 tabs, 10,000 rows per statement.
@@ -113,30 +129,90 @@ positions, per-cell refresh, variables and the refresh default.
 
 ## Charts
 
-A draw-mode cell can hold several `;`-separated SELECTs. They **combine into
-one chart** sharing the first query's x-axis (all temporal: merged by time;
-all categorical: merged by category). Each query has its own config:
+A draw-mode cell shows one of three things: a **preset chart**
+(`set_cell_chart_config`), a **panel** (`set_cell_visual`) or a **custom
+ECharts option** (`set_cell_custom_chart`). Setting one replaces the others.
+
+### Preset Charts
+
+A cell can hold several `;`-separated SELECTs. They **combine into one
+chart** sharing the first query's x-axis (all temporal: merged by time; all
+categorical: merged by category). Each query has its own config. The schema
+is strict: send every key, null when unused (`type, y_columns, ohlc,
+partition_by_column, axis, enabled, name, heatmap, color_scale,
+series_colors, category_colors, role_colors, band, range, box,
+percent_stack, pie_shape, scatter`):
 
 ```json
 {"type": "candlestick", "y_columns": null,
  "ohlc": {"open": "open", "high": "high", "low": "low", "close": "close"},
- "partition_by_column": null, "axis": null, "enabled": null, "name": "OHLC 15m"}
+ "partition_by_column": null, "axis": null, "enabled": null, "name": "OHLC 15m",
+ "heatmap": null, "color_scale": null, "series_colors": null, "category_colors": null,
+ "role_colors": null, "band": null, "range": null, "box": null,
+ "percent_stack": null, "pie_shape": null, "scatter": null}
 ```
 
-- `type`: `line`, `area`, `stepLine`, `stepArea`, `bar`, `stackedBar`,
-  `scatter`, `pie`, `candlestick`. `pie`, `scatter` and `stackedBar` render
-  only as single-query charts.
-- `y_columns`: columns to plot (null = all numeric). Not used for candlestick.
+| `type` | Columns | Notes |
+|--------|---------|-------|
+| `line`, `area`, `stepLine`, `stepArea`, `bar` | `y_columns` (null = all numeric) | `percent_stack` on area/stepArea |
+| `stackedBar` | `y_columns` | `percent_stack: true` for 100% |
+| `scatter` | `y_columns`; `scatter: {size, color}` numeric columns | bubbles |
+| `candlestick` | `ohlc: {open, high, low, close}` (required) | volume: a second `bar` query on `axis: "right"` |
+| `band` | `band: {lower, upper}`; `y_columns` draw inside | confidence or Bollinger bands |
+| `rangeBar` | `range: {start, end}` | timestamp start/end gives a Gantt, one lane per x value |
+| `heatmap` | `heatmap: {y, value}`, x is `x_column`; `color_scale` | |
+| `boxplot` | `box: {min, q1, median, q3, max}` computed in SQL | |
+| `pie` | value in `y_columns`; `pie_shape`: `pie`, `donut` or `halfDonut` | default donut |
+
+- `events` only keeps saved Events queries working; for new markers use
+  `references` (below).
+- `pie`, `heatmap`, `boxplot` and a Gantt `rangeBar` draw alone; every other
+  type combines with the cell's other queries. To draw one statement of a
+  multi-statement cell on its own, set chart-level `single_query` (0-based).
 - `partition_by_column`: one series per value of a categorical column
   (e.g. one line per table or symbol) without pivoting in SQL.
 - `axis: "right"` puts the query on the shared secondary axis;
-  `right_axis: {name, min, max}` pins its title and range. Newer consoles
-  also have `left_axis: {name, min, max}`.
+  `left_axis` / `right_axis: {name, min, max}` pin titles and ranges.
+- Chart level: `horizontal: true` lays bars down (bar, stackedBar or numeric
+  rangeBar only); `references: [{type: "line"|"band", value | from/to,
+  axis: "x"|"left"|"right", label, color}]` draws guide lines and bands.
 - A **numeric** `x_column` (not a timestamp) gives a continuous value axis,
   used for depth charts and histograms.
-- Newer consoles accept a `volume` column on a candlestick query, drawn as a
-  sub-pane under the candles. Use it when the schema offers it; otherwise use
-  the right-axis trick below.
+- Colors everywhere: `blue, red, amber, purple, olive, pink, green, orange,
+  teal, lime`.
+
+### Panels (`set_cell_visual`)
+
+`visual: {type, source, columns: {...}, ...}`. `columns` maps roles to
+result columns (send every role key, null when unused); `source` picks the
+statement (0-based, null = first). `visual: null` removes the panel.
+
+| Group | `type` | Main roles and options |
+|-------|--------|------------------------|
+| Panels | `stat` | one tile per row: `value`, `label`, `caption`, `change` (a fraction, 0.012 = +1.2%), `sparkline` (an array column). Or per series: `stat_series: {calculation, show_sparkline, show_change}` (calculation `latest`, `mean`, `min` or `max`) with `value`, `label` (splits tiles), `time` |
+| | `gauge` | first row: `value`, `label`; `min`/`max` |
+| | `bullet` | per row: `label`, `value`, `target` |
+| | `stateTimeline`, `uptime` | `time`, `state`, optional `lane`, `end`; `state_mappings: [{value, color, label, counts_as}]` (`up`, `down` or `exclude`) |
+| Hierarchies, flows | `treemap`, `sunburst` | `path: [group, subgroup]`, `value` |
+| | `graph`, `sankey`, `chord` | `from`, `to`, `value` |
+| | `map` | `map_mode: "countries"` with `region`, `value`; or `"points"` with `lat`, `lon` |
+| Market data | `orderBook` | `price`, `size`; `order_book: {side, ask_value, bid_value}` |
+| | `liquidityHeatmap` | `time`, `price`, `value` (bucket in SQL); optional `line` |
+| | `volumeProfile` | `price`, `value`, optional `group`; `price_interval` |
+| | `footprint` | trades: `time`, `price`, `value`, `group` (side) with `footprint_trades: {bar_seconds, buy_value, sell_value}`; or pre-aggregated `time`, `price`, `buy`, `sell` |
+| Plans | `planTree` | the statement is `EXPLAIN <query>` |
+
+### Formats and Custom Charts
+
+- `set_cell_formats(formats)`: per column `{column, kind:
+  number|percent|price|bytes|duration|text, decimals, compact, prefix,
+  suffix, thresholds: [{value, tone}]}`. `percent` takes a fraction and
+  `duration` milliseconds. Formats drive grid text, tooltips, axis labels and
+  the colors of stat, gauge and bullet panels.
+- `set_cell_custom_chart(option_json)`: an ECharts option as a JSON
+  **string** for anything the presets lack. Statement N is dataset `"qN"`
+  (`{"datasetId": "q0", "encode": {...}}`). Colors only as `"$blue"` or
+  `"$red:0.3"`; no JS functions (formatters are templates).
 
 ### Highlight Rules (run-mode grids)
 
@@ -154,54 +230,49 @@ all categorical: merged by category). Each query has its own config:
 
 ---
 
-## Variables and Time Range
+## Variables and Click to Filter
 
-Notebook variables are sent to the server as a `DECLARE` block prepended to
-each SELECT (merged with a cell's own `DECLARE`; the cell's names win).
-Reference them as `@name`. They are not injected into INSERT/CREATE/ALTER.
+Notebook variables are declared for every SELECT, `WITH`, `EXPLAIN` and
+`INSERT ... SELECT` in the notebook (a cell's own `DECLARE` wins for its
+names). Reference them as `@name`. They do not reach `INSERT ... VALUES`,
+`UPDATE`, `CREATE TABLE AS` or view definitions: declare inside those
+statements instead (`CREATE TABLE t AS (DECLARE @x := ... SELECT ...)`).
 
 ```json
 "variables": [
-  {"name": "symbol", "value": "'EURUSD'"},
-  {"name": "asof",   "value": "now()"}
+  {"name": "symbol", "value": "'EURUSD'", "authored": true},
+  {"name": "asof",   "value": "now()",    "authored": true}
 ]
 ```
 
 - Names have no `@`. Values are raw SQL expressions: quote strings yourself
   (`"'EURUSD'"`), `now()`, `dateadd('d', -7, now())`, `'$now-1h..$now'`.
+  `authored: true` marks a value you wrote; `value: null` keeps the current
+  one (clicked values come back as null, read them from
+  `current_variable_values`).
 - Order matters: a variable may reference earlier ones.
 - A value list works with `IN`: `{"name": "syms", "value": "('EURUSD','GBPUSD')"}`
   then `WHERE symbol IN @syms`.
-- The console prepends the `DECLARE` only when its own parser accepts the
-  cell. Some SQL the server accepts makes that parser fail, and the cell then
-  fails with a misleading `Invalid column: @name` or, if it declares its own
-  default for the variable, silently runs with that default. In cells that
-  use variables, avoid:
-  - SQL keywords as CTE names, table aliases or column aliases: `lt`, `asof`,
-    `sample`, `splice`, `horizon`, `window`. Use `fills_lt`,
-    `horizon_sec`, or quote them (`"lt"`).
-  - A subquery on the right of a HORIZON JOIN, `(quotes WHERE ...)` or
-    `(SELECT ...)`. Filter the right side in `ON` instead:
-    `ON (t.symbol = q.symbol AND q.source = 'ICE')`.
+- Drive time ranges with plain variables (`@asof`, `@lookback`) as in the FX
+  example below; there is no separate notebook time range.
+- On a 10.2 console, variables are skipped when the console's own parser
+  rejects the cell, giving `Invalid column: @name`. There, avoid SQL keywords
+  as CTE names or aliases (`lt`, `asof`, `sample`, `horizon`, `window`) and
+  subqueries on the right of a HORIZON JOIN (filter in `ON` instead). 10.3
+  sends variables to the server separately, and both work.
 
-**Newer consoles** (check the `apply_notebook_state` schema for `kind`,
-`time_range` and `set_cell_time_range`) add:
-- Typed variables: `kind: "expression"` (fixed SQL), `"text"` (textbox the
-  user edits, inserted as written), `"list"` (picker fed by a query or a typed
-  list; multi-select renders `(v1, v2)` for `IN @name`; optional "All").
-- **Global variables** shared by every notebook: `get_global_variables`,
-  `apply_global_variables(variables, expected_revision, time_range)`. Names
-  are unique across globals and notebook variables, ignoring case. The call
-  replaces the whole ordered list, so read first and pass the revision.
-- A **notebook time range** (`time_range: {from, to}` with Grafana-style
-  bounds such as `now-15m`, `now/d`, `now-1d/d`, or ISO timestamps) that
-  declares `@timeFrom`, `@timeTo` and `@timeFilter` for every cell:
-  `WHERE ts IN @timeFilter`. These three names are reserved.
-- Per-cell `time_range` override and `time_shift` (e.g. `-1d` to show
-  yesterday next to today), via `set_cell_time_range` or bulk apply.
+**Click to filter.** `set_cell_interactions(click: {variable, column})`, or
+per cell `interactions: {click: {variable: "symbol", column: "symbol"}}` in
+apply. A click on a bar, slice, point, tile, order book level or grid row sets
+`@symbol` to that row's value (quoted if text), and every cell using
+`@symbol` refreshes. Declare the variable with a default so dependent cells
+run before the first click. In a grid, `column: null` takes the clicked
+cell's column. Not on `bullet` or `planTree`.
 
-When the console has no time-range support, drive ranges with plain variables
-(`@asof`, `@lookback`) as in the FX example below.
+**Linked charts and presentation.** `chart_sync: {crosshair: "off" | "line" |
+"tooltip", zoom: true}` (or `set_notebook_chart_sync`) shares crosshair and
+zoom across time charts ("Link time charts"). `notebook_mode: "preview"` (or
+`set_notebook_mode`) hides the editing controls and keeps refreshing.
 
 ---
 
@@ -309,9 +380,8 @@ FROM (
 )
 ```
 `queries`: `[{type: "candlestick", ohlc: {...}}, {type: "bar", y_columns: ["volume"], axis: "right", name: "Volume"}]`,
-`right_axis: {name: "Volume (relative)", min: 0, max: 4}`.
-(On consoles with candlestick `volume` support, a single query returning a
-`volume` column is simpler.)
+`right_axis: {name: "Volume (relative)", min: 0, max: 4}`. The 10.3 console
+draws the bars translucent, behind the candles.
 
 **3. Indicators on one chart (30s).** Four statements: 15m candles,
 cumulative VWAP from 1m candles (left axis), RSI (right axis pinned 0..100),
@@ -357,7 +427,14 @@ most important, `1m` for slow gauges. Techniques:
    `layout_mode: "grid"`, `auto_refresh_default`, `variables`, and every cell
    (name, value, mode, chart_config, grid, view `"result"`, per-cell `auto_refresh`).
 4. Check the `runs[]` in the response and fix any `ERROR:` statements
-   (draw cells are not in `runs[]`; test their SQL with `run_query` first).
-5. Tell the user the notebook is ready in a background tab and offer to open it
+   (draw cells are not in `runs[]`; test their SQL with `run_query` first,
+   then read each draw cell's `render_report` with `get_cell`, or look at it
+   with `get_cell_image`, which needs the notebook open and returns no
+   picture for HTML panels such as `stat`, `bullet`, `orderBook`, `uptime`
+   and `planTree`).
+5. Use panels where they read better than a chart (`stat` tiles for KPIs,
+   `orderBook`, `volumeProfile`), and wire clicks to the variables other cells
+   filter on.
+6. Tell the user the notebook is ready in a background tab and offer to open it
    (`activate_notebook` only if they say yes).
-6. Mention they can export it (tab menu > Export) to share it as JSON.
+7. Mention they can export it (tab menu > Export) to share it as JSON.

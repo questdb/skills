@@ -50,13 +50,14 @@ in `sys.view_audit`.
 
 ```sql
 CREATE MATERIALIZED VIEW [IF NOT EXISTS] viewName
+[(col type [, ...])]                   -- 10.4.0+: column list
 [WITH BASE baseTable]
 [REFRESH (IMMEDIATE | MANUAL | EVERY interval) [DEFERRED]
          [START ts] [TIME ZONE tz]
          [PERIOD (LENGTH len [TIME ZONE tz] [DELAY d])] [PERIOD (SAMPLE BY INTERVAL)]]
 AS ( query )
 [TIMESTAMP(col)]
-[PARTITION BY YEAR|MONTH|WEEK|DAY|HOUR [TTL n unit]]
+[PARTITION BY YEAR|MONTH|WEEK|DAY|HOUR|{5|10|15|20|30} MINUTES [TTL n unit]]
 [EXPIRE ROWS policy [CLEANUP EVERY duration]]
 [OWNED BY owner];
 ```
@@ -76,6 +77,16 @@ AS ( query )
   subqueries on it) cannot use `LIMIT` or a window function anywhere in a
   column (`row_number() OVER (...) + 1`). Existing views keep refreshing, but
   recreating one needs the query reworked.
+- Every computed column needs an alias and zero-argument functions need
+  parentheses: `column 'avg(px)' requires an explicit alias`, `count is not a
+  column; write count() to call the function`. Since 10.4.0, constants and
+  repeated column names need an alias too, and `SAMPLE BY` must bucket the
+  base table's designated timestamp, not another column via `TIMESTAMP(ts2)`.
+- **Column list (10.4.0+):** `CREATE MATERIALIZED VIEW v (ts TIMESTAMP, symbol
+  SYMBOL CAPACITY 1024 INDEX, avg_price FLOAT) AS (...)` sets the view's
+  columns and types. Each maps to the query column **of the same name** (not
+  by position, unlike PostgreSQL); unlisted query columns are ignored, listed
+  ones the query lacks stay `NULL`. It must include the designated timestamp.
 - If the base table has DEDUP, non-aggregate columns must be a subset of the
   DEDUP keys.
 - Retention: `TTL` on the view, independent of the base table. Storage
@@ -121,9 +132,56 @@ DROP MATERIALIZED VIEW v;                     -- never DROP TABLE a view
 SELECT view_name, view_status, invalidation_reason FROM materialized_views();
 ```
 
-Never `INSERT` into a view; write to its base table. A view becomes invalid
-after base `TRUNCATE`/`UPDATE`, dropped columns or partitions, or a base
-rename. Invalidation sticks: fix it with `REFRESH ... FULL`.
+Write to the base table, not the view (`cannot modify materialized view`).
+Before 10.4.0 (Enterprise 4.2.x), a view becomes invalid after base
+`TRUNCATE`/`UPDATE`, dropped columns or partitions, or a base rename.
+Invalidation sticks: fix it with `REFRESH ... FULL`.
+
+**Since 10.4.0, and Enterprise 5.0**, views change in place and tolerate base
+changes (`materialized_views()` has a `backfill_max_ts` column where this
+works):
+
+```sql
+-- Same SAMPLE BY interval, time zone, offset and designated timestamp; keeps
+-- rows, refresh settings, TTL, indexes and grants. Columns map by name.
+-- Add the column first: until the view has it, refresh ignores the query column.
+ALTER MATERIALIZED VIEW v ADD COLUMN peak_rms DOUBLE;     -- one column per statement
+ALTER MATERIALIZED VIEW v AS (SELECT ts, symbol, avg(rms) AS avg_rms, max(rms) AS peak_rms
+                              FROM vibration SAMPLE BY 1h);
+ALTER MATERIALIZED VIEW v DROP COLUMN peak_rms;
+ALTER MATERIALIZED VIEW v DROP PARTITION LIST '2025-01-01';
+REFRESH MATERIALIZED VIEW v RESUME;   -- revalidate, keeps rows (sync); or RESUME SKIP BACKLOG
+REFRESH MATERIALIZED VIEW v RANGE FROM '2025-01-01' TO '2025-02-01';  -- recompute old rows
+```
+
+- Rows already in the view keep what the old query computed until a
+  `RANGE` refresh, which only works where the base still has the rows.
+- Base `TRUNCATE`, `UPDATE`, dropped partitions, TTL, `ALTER COLUMN TYPE` and
+  unread columns keep the view valid, and the view keeps its rows: remove
+  them with `ALTER MATERIALIZED VIEW v DROP PARTITION`. Dropping or renaming a
+  column the query reads invalidates it at the next refresh, not at the
+  `ALTER`; dropping or renaming the base table invalidates it.
+- On an invalid view, `REFRESH ... INCREMENTAL` and `RANGE` now fail instead
+  of doing nothing: run `RESUME` (or `FULL`) first. `materialized_views()`
+  also reports `last_refresh_error`, `unmapped_view_columns` and
+  `ignored_query_columns`.
+- **No downgrade** below 10.4.0 (or 5.0) once a view went through
+  `ADD COLUMN`, `DROP COLUMN`, a column-changing `ALTER ... AS`, or has a
+  column list that differs from its query's columns: older versions map columns by position and write wrong values.
+  On Enterprise, upgrade every replica before the primary runs
+  `ALTER ... AS` or `DROP PARTITION` on a view.
+- **Backfill:** on a view with a `REFRESH LIMIT`, `INSERT` (or QWP, ILP)
+  rows older than `backfill_max_ts` from `materialized_views()`, e.g. years
+  of bars from a system the view replaces. A row at or past it fails the
+  commit. Rows are appended, not upserted.
+- `REFRESH LIMIT` counts back from the base table's newest row (or the
+  current time, if earlier), not always the clock
+  (`cairo.mat.view.refresh.limit.wall.clock.enabled=true` restores the
+  old behavior); `FULL` keeps rows older than the limit. Period views refuse a
+  limit shorter than their `PERIOD`.
+- Enterprise permissions: `ALTER MATERIALIZED VIEW` (granted on upgrade to
+  holders of `DROP MATERIALIZED VIEW`), `INSERT INTO MATERIALIZED VIEW` plus
+  `INSERT` for backfill.
 
 ### Passthrough Views (10.2.0)
 
@@ -141,7 +199,8 @@ CREATE MATERIALIZED VIEW trades_btc AS (
   `LIMIT`, `ORDER BY` a non-timestamp column. `REFRESH PERIOD` is rejected.
 - Must keep the designated timestamp. Inherits partitioning and symbol indexes.
 - Columns are fixed at creation (`SELECT *` is expanded). Columns added to the
-  base later never reach the view; recreate it.
+  base later never reach the view; recreate it (since 10.4.0 and on
+  Enterprise 5.0: `ALTER MATERIALIZED VIEW v ADD COLUMN c type`).
 
 ### EXPIRE ROWS (10.2.0)
 
@@ -189,7 +248,7 @@ table, updated as rows arrive.
 CREATE LIVE VIEW [IF NOT EXISTS] viewName
 FLUSH EVERY duration              -- required, first; 100ms .. 60m
 [IN MEMORY duration]              -- >= FLUSH EVERY
-[PARTITION BY YEAR|MONTH|WEEK|DAY|HOUR]
+[PARTITION BY YEAR|MONTH|WEEK|DAY|HOUR|{5|10|15|20|30} MINUTES]
 START FROM { NOW | BEGINNING | 'timestamp' }
 AS { query | ( query ) [OWNED BY owner] };
 ```
@@ -238,7 +297,8 @@ Rules:
   A materialized view can be the base.
 - Project the designated timestamp plainly under its own name. No `SELECT *`.
 - No `SAMPLE BY`, `GROUP BY`, `LATEST ON`, `DISTINCT`, `LIMIT`, no `WHERE` on
-  the designated timestamp, no non-deterministic functions.
+  the designated timestamp, no non-deterministic functions or bind variables.
+  Type NULL outputs (`NULL::DOUBLE`).
 - `PARTITION BY` is required in every window. VARCHAR/UUID/DECIMAL/array keys
   are rejected; cast with `venue::symbol`. No `UNBOUNDED PRECEDING` unless
   anchored. `lead`, `percent_rank`, `cume_dist`, `ntile` are rejected.
@@ -250,13 +310,19 @@ Rules:
 
 ```sql
 DROP LIVE VIEW [IF EXISTS] v;
+ALTER LIVE VIEW v SUSPEND WAL;      -- pause (10.3+), not kept across restarts
 ALTER LIVE VIEW v RESUME WAL;
 SHOW CREATE LIVE VIEW v;
-SELECT view_name, base_table_name, view_status, lag_seqtxn, lag_micros FROM live_views();
+SELECT view_name, base_table_name, view_status, lag_seqtxn, lag_micros,
+       checkpoint_recovery_phase FROM live_views();
 ```
 
 No TTL, no INSERT/UPDATE. An invalid live view is permanent: save its
-`SHOW CREATE LIVE VIEW` output and recreate it.
+`SHOW CREATE LIVE VIEW` output and recreate it. Since 10.3 a rebuild that
+would delete rows (base rows removed by TTL, dropped partitions or
+`TRUNCATE`) stops the view instead: `view_status = 'invalid'` with
+`checkpoint_recovery_phase = 'rebuild_blocked'`. Recreate it, or set
+`cairo.live.view.rebuild.restatement.guard.enabled=false` and restart.
 
 ---
 
@@ -315,8 +381,9 @@ SELECT * FROM storage_policies;
 
 - `TO PARQUET`: convert locally, remove native files.
 - `TO REMOTE`: upload a copy to cold storage; local stays writable.
-- `DROP LOCAL`: seal read-only and remove the local copy; reads move to remote
-  if `TO REMOTE` is set, otherwise the data is gone.
+- `DROP LOCAL`: remove the local copy; reads move to remote if `TO REMOTE` is
+  set, otherwise the data is gone. With `TO REMOTE` on 5.0, the partition
+  keeps taking late rows (below); otherwise it is sealed read-only.
 - `DROP REMOTE`: delete from the object store after a grace period.
 - Order: `TO PARQUET <= DROP LOCAL`, `TO REMOTE <= DROP LOCAL <= DROP REMOTE`.
   `SET` replaces the whole policy. Mutually exclusive with TTL (clear it with
@@ -324,9 +391,36 @@ SELECT * FROM storage_policies;
 
 **Cold storage** (Enterprise): partitions in S3, GCS, Azure Blob or a
 filesystem store, as Parquet, still queried with normal SQL. Needs
-`cold.storage.enabled=true` on every instance and a WAL table. `DROP LOCAL`
-makes a partition permanently read-only. See
+`cold.storage.enabled=true` on every instance and a WAL table. The store must
+honor conditional requests (`If-Match`, `If-None-Match`). See
 `https://questdb.com/docs/concepts/cold-storage.md`.
+
+**Late rows in cold storage** (Enterprise 5.0, on by default; setting
+`cold.storage.delta.enabled`): at `DROP LOCAL`, a partition with a
+`TO REMOTE` copy becomes a **Delta partition** instead of being sealed.
+Partitions sealed before the upgrade switch too. During a rolling upgrade,
+set `cold.storage.delta.enabled=false` until every instance runs 5.0. The
+Parquet base stays in the object store, late rows stay on local disk, and
+queries read both. On a DEDUP table a
+correction is a plain `INSERT` with the same keys.
+
+- No `UPDATE` (`cannot update table with delta partitions`): correct rows
+  through DEDUP. No `ADD COLUMN ... INDEX` while Delta partitions exist.
+- Batch the writes: each transaction adds a run that queries merge until
+  compaction. WAL apply pauses at 16,384 runs per partition.
+- Background compaction folds late rows into a new Parquet base (at 128 MiB
+  and 25% of the base). By hand: `ALTER TABLE t COMPACT [BASE | RESIDUAL]
+  PARTITION LIST '2025-08-14'` (async, needs `VACUUM TABLE`);
+  `SELECT * FROM cold_storage_compactions()` to watch it.
+- `count()` is exact, but row counts in `tables()` and `table_partitions()`
+  include replaced rows until compaction.
+- One way: earlier releases cannot open the table; the only way back is a
+  `BACKUP DATABASE` taken on 5.0 before late rows were enabled.
+- Without late rows (or on a sealed partition), rows for a read-only partition
+  are dropped, and on a DEDUP table the transaction suspends the table.
+- `table_cold_partitions()` states are `pending|active|deleting|unknown`
+  (`live` and `sealed` are gone). `SWITCH COLD STORAGE ROLE|STATUS` needs the
+  `SWITCH ROLE` permission.
 
 ### Parquet
 
@@ -353,10 +447,26 @@ CREATE TABLE trades2 AS (SELECT * FROM read_parquet('trades.parquet'))
 ```
 
 - The active (latest) partition is never converted.
-- `UPDATE` is not supported on Parquet partitions; DEDUP upserts work.
+- A table with any Parquet partition rejects every `UPDATE`, even on native
+  partitions (`cannot update table with parquet partitions`); DEDUP upserts
+  work.
 - Out-of-order writes into Parquet partitions are more expensive.
 - Parquet partitions are the recommended way to compress data (instead of ZFS).
 - Export: `GET /exp?query=...&fmt=parquet`.
+
+### Merge-Append Partitions (default since 10.3)
+
+When late rows land in a partition already on disk, QuestDB appends the
+affected time range as a new piece instead of rewriting the partition, and a
+background job compacts the pieces once the partition is idle (30 minutes to
+1 hour). It is on for every partitioned WAL table.
+
+- Costs extra disk until compaction; `SHOW PARTITIONS` reports `pieceCount`
+  and `deadRows`. Tables that only get in-order rows gain nothing: turn it off
+  with `cairo.o3.partition.merge.append.enabled=false` and a restart.
+- `ALTER TABLE t SQUASH PARTITIONS` converts to the standard layout. Needed
+  before `SET TYPE BYPASS WAL` (with the setting off) and before going back
+  to a release older than 10.1.
 
 ---
 

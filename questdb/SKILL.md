@@ -12,14 +12,43 @@ description: >
   monitoring a QuestDB instance with sys.metrics. QuestDB extends SQL with
   time-series keywords and standard PostgreSQL patterns often fail, so read
   this skill before writing QuestDB SQL or client code.
+metadata:
+  version: "2026.12.21"
 ---
 
 # QuestDB Skill
 
-Last updated for QuestDB 10.2 (open source) and QuestDB Enterprise 4.2. For
+Last updated for QuestDB 10.4 (open source) and QuestDB Enterprise 5.0. For
 features added in later releases, check the
 [release notes](https://questdb.com/release-notes/) and the
-[docs changelog](https://questdb.com/docs/changelog.md).
+[docs changelog](https://questdb.com/docs/changelog.md). Before upgrading or
+downgrading a server, or when SQL that worked on one version fails on another,
+read the [upgrade guide](https://questdb.com/docs/operations/upgrade.md): it
+lists each release's breaking changes, what to check first, and how to go back.
+
+**Check the server version.** The first time you reach a QuestDB server in a
+session, run `SELECT build()` (`Build Information: QuestDB 10.4.0, ...`) and
+keep the result. Open source numbers are 10.x and later; Enterprise uses its
+own 4.x and 5.x numbers.
+
+- **Server newer than this skill** (open source above 10.4, Enterprise above
+  5.0): tell the user once: "This QuestDB skill was written for 10.4 /
+  Enterprise 5.0 and your server runs <version>; update it with
+  `npx skills add questdb/skills`." Then carry on, and check the release notes
+  for anything this skill does not cover.
+- **Server older than a feature you plan to use:** features marked "since X",
+  "X+", "(X)" or with an Enterprise version need at least that version.
+  Compare before writing the SQL. If the server is older, do not use the
+  feature: tell the user which version adds it, use the older way where this
+  skill gives one (for a view, drop and recreate instead of `ALTER`), and point
+  to the upgrade guide if they want to upgrade.
+- **Unmarked features on an older server:** check against the server before
+  relying on them: `SELECT name FROM functions() WHERE name = '...'` for a
+  function, `validate_query` (QuestDB MCP server) or one test run for
+  syntax.
+- **A documented statement fails with a parse error, or a function is
+  missing:** the server is probably too old. Find the version that added it in
+  the release notes, tell the user, and offer the alternative.
 
 ## How to Use This Skill
 
@@ -80,11 +109,16 @@ Working style:
      VARCHAR or numbers, `JOIN (SELECT DISTINCT ...)` instead.
    - A HORIZON JOIN cannot be combined with other joins, and each side must
      be a single table. Join dimension tables after aggregating.
-   - Keyed `count_distinct()` rejects DOUBLE: `count_distinct(px::varchar)`.
+   - Keyed `count(DISTINCT x)` rejects DOUBLE, FLOAT and DECIMAL (it runs
+     as `count_distinct`): `count(DISTINCT px::varchar)`.
+   - `BETWEEN` is a timestamp operator. Integers pass through an implicit
+     cast, DOUBLE fails (`px BETWEEN 10 AND 100`): write
+     `px >= 10 AND px <= 100` for any numeric range.
    - An aggregate's alias cannot be reused in the same SELECT
      (`avg(x) AS m, m * 2` fails): aggregate in a CTE, compute outside.
-   - `CASE WHEN uuid_col IS NULL` fails: `CASE WHEN uuid_col IS NOT NULL
-     THEN 0 ELSE 1 END`.
+   - Before 10.4.0, `CASE WHEN col IS NULL` (or `= const`) fails on UUID,
+     LONG256, GEOHASH, DECIMAL and arrays: `CASE WHEN col IS NOT NULL THEN 0
+     ELSE 1 END`.
    - TICK `..` works only between `$` variables, not literal dates. There is
      no `ms` unit: write `100T`.
 
@@ -105,7 +139,7 @@ curl -sG --data-urlencode "query=SELECT * FROM fx_trades LIMIT 3" https://demo.q
 ```
 
 To check that a function exists on the server you are using, and its exact
-signature: `SELECT name, signature_translated, type FROM functions() WHERE name ILIKE '%vwap%'`.
+signature: `SELECT name, signature_translated, type FROM functions() WHERE name ILIKE '%twap%'`.
 
 In a double-quoted shell string, escape TICK variables (`'\$now-1h..\$now'`)
 or the shell expands `$now` to nothing.
@@ -135,10 +169,17 @@ Full clause order:
 - Partition target: 30-80 million rows per partition. Rough guide:
   more than 1B rows/day `HOUR`, 30-500M `DAY`, 5-30M `WEEK`, 1-5M `MONTH`,
   less `YEAR`.
+- Wide rows (hundreds of columns, arrays such as order books) can reach
+  gigabytes an hour: use `PARTITION BY 5|10|15|20|30 MINUTES` (10.3+, also
+  for materialized and live views) when partitions grow to tens of GB. That
+  is up to 288 partitions a day, so add a TTL; TTL has no minute unit, the
+  shortest is `1 HOUR`. Partitions are named like `2026-12-11T0915`.
 - `DEDUP UPSERT KEYS` (latest write wins) or `DEDUP SKIP KEYS` (first write
   wins, 10.2+). Keys must include the designated timestamp.
 - `FORMAT PARQUET` stores new partitions as Parquet (partitioned WAL tables).
-- `SYMBOL CAPACITY` is obsolete; symbol capacity is automatic.
+- `SYMBOL CAPACITY n` is only a starting size: capacity grows automatically
+  once a column passes 80% of it. Omit it, except to save resizes in a large
+  bulk load.
 - Types: BOOLEAN, BYTE, SHORT, INT, LONG, FLOAT, DOUBLE, DECIMAL(p,s), CHAR,
   VARCHAR, SYMBOL, TIMESTAMP (µs), TIMESTAMP_NS, DATE, UUID, IPv4, LONG256,
   GEOHASH, BINARY, arrays `DOUBLE[]`, `DOUBLE[][]`.
@@ -220,14 +261,16 @@ SAMPLE BY [n]unit
 - Units `n U T s m h d w M y`; the count defaults to 1 (`SAMPLE BY h`). No
   quotes, no space: `SAMPLE BY 5m`.
 - Non-aggregated columns (like `symbol`) become keys automatically. No
-  `GROUP BY` needed.
+  `GROUP BY` needed. Within one bucket, keyed rows come in no fixed order:
+  add `ORDER BY ts, symbol` when order matters.
 - `FILL` comes before `ALIGN`. One fill per aggregate: `FILL(PREV, 0, NULL)`.
+  A fill constant must fit the aggregate's type (`FILL('x')` on `avg()` fails).
   `LINEAR` not for keyed queries. `FROM ... TO ...` emits empty buckets at the
   edges.
 - Output timestamps are UTC even with `TIME ZONE`; convert with `to_timezone()`.
-- `count_distinct(col)` instead of `COUNT(DISTINCT col)`. With keys (SAMPLE
-  BY, GROUP BY, keyed joins) it rejects DOUBLE, FLOAT, DECIMAL and BOOLEAN:
-  use `count_distinct(px::varchar)` or count over a `SELECT DISTINCT`.
+- `count(DISTINCT col)`, not the legacy `count_distinct(col)`. With keys
+  (SAMPLE BY, GROUP BY, keyed joins) both reject DOUBLE, FLOAT and DECIMAL:
+  use `count(DISTINCT px::varchar)` or count over a `SELECT DISTINCT`.
 - No `HAVING`: wrap in a subquery and filter with `WHERE`.
 
 ### LATEST ON
@@ -312,6 +355,18 @@ ORDER BY o.id, t.qty DESC;
   stops notebook variables from applying. Several HORIZON JOINs can chain; only the
   last carries `RANGE`/`LIST ... AS`. No SAMPLE BY, window functions or other
   joins at the same level: wrap it.
+- HORIZON JOIN `WHERE` may reference left-side columns only (`WHERE clause
+  of HORIZON JOIN can only reference left-hand side columns`). A right-side
+  condition goes in `ON (t.symbol = q.symbol AND q.ask > q.bid)`, which limits
+  the rows the match can pick, or outside a CTE, which drops rows whose
+  matched quote fails it. Besides the key, `ON` takes only conditions on the
+  right table alone: anything that also references the left table, a `CASE`
+  on a left column or `q.bid > t.px`, fails with `unsupported HORIZON join
+  expression`. Put that logic in the SELECT (`avg(CASE WHEN t.passive THEN
+  q.bid ELSE q.ask END)`) or filter outside a CTE.
+- Leave `GROUP BY` out of a HORIZON JOIN (keys are implicit). If you write
+  one, it must include every non-aggregate column, the offset too:
+  `GROUP BY t.book, horizon_sec`.
 - Each side of a HORIZON JOIN must be one table, optionally in a subquery that
   filters, projects or computes columns. A JOIN inside either side fails
   (`left-hand side of HORIZON JOIN can only be a table with an optional
@@ -372,8 +427,15 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS trades_ohlc_1m AS (
   clause goes before `AS`. JOINs need `WITH BASE base_table`.
 - Aggregating views may use WHERE and JOIN. Since 10.2 the base-table part
   cannot use `LIMIT` or window functions.
+- Every computed column needs an alias (`avg(price) AS avg_price`), and
+  `count()` its parentheses: `column 'avg(px)' requires an explicit alias`.
 - Cascade fine to coarse: `trades -> 1s -> 1m -> 1h`.
-- Never INSERT into a view. `DROP MATERIALIZED VIEW`, not `DROP TABLE`.
+- Write to the base table, not the view. `DROP MATERIALIZED VIEW`, not
+  `DROP TABLE`. Since 10.4.0 (and Enterprise 5.0) you can change a view in
+  place, keeping its rows (`ALTER MATERIALIZED VIEW v AS (...)`,
+  `ADD COLUMN`), and a view with a `REFRESH LIMIT` accepts backfill rows
+  older than `backfill_max_ts`. Check with `materialized_views()`: the
+  `backfill_max_ts` column exists only where these work.
 - Full syntax and live view rules: `references/views-and-storage.md`.
 
 ### Reshaping and Reporting
@@ -413,13 +475,16 @@ SELECT u.* FROM UNNEST(payload::VARCHAR COLUMNS(id LONG, price DOUBLE, ts TIMEST
   `to_utc(ts, tz)`, `to_timestamp(str, fmt)`, `interval(lo, hi)`,
   `is_end_of_month(ts)`.
 - Aggregates: `first`, `last`, `first_not_null`, `last_not_null`,
-  `count_distinct`, `arg_max(v, k)`, `ksum`, `stddev_samp`, `corr`,
+  `count(DISTINCT x)`, `arg_max(v, k)`, `ksum`, `stddev_samp`, `corr`,
   `percentile_cont(x, 0.95)` / `percentile_disc(x, ARRAY[0.5, 0.99])` (exact),
   `approx_percentile(x, 0.99)`, `array_agg`, `kurtosis`, `skewness`,
   `regr_slope/intercept/r2`, `string_agg`.
-- Finance: `twap(price, ts)`, `vwap(price, qty)`, `mid(bid, ask)`,
-  `spread(bid, ask)`, `spread_bps(bid, ask)`, `wmid(bsz, bpx, apx, asz)`,
-  `l2price(size, sizes[], prices[])`.
+- Finance: `twap(price, ts)`, `mid(bid, ask)`, `spread(bid, ask)`,
+  `spread_bps(bid, ask)`, `wmid(bsz, bpx, apx, asz)`,
+  `l2price(size, sizes[], prices[])`. VWAP has no recommended function (the
+  undocumented `vwap()` is slower and gives poorer results): use
+  `sum(price * volume) OVER w / sum(volume) OVER w`, as in
+  `cookbook/sql/finance/vwap.md`.
 - Arrays (1-indexed; `bids[1]` prices, `bids[2]` sizes, `bids[1][1]` best bid):
   `array_cum_sum`, `array_sum`, `array_avg`, `insertion_point(arr, v)`,
   `array_position`, `dim_length`, element-wise `array_elem_sum/avg/min/max`.
@@ -477,8 +542,8 @@ docker run -d --name questdb -p 9000:9000 -p 8812:8812 -p 9003:9003 questdb/ques
 Build dashboards as Web Console notebooks through the QuestDB MCP server
 (`npx @questdb/mcp-server-questdb@latest setup`). Read
 `references/dashboards-mcp.md` before the first call; it covers pairing,
-permissions, `apply_notebook_state`, chart configs, variables, time ranges,
-per-cell refresh, and two complete reference dashboards (live FX order book,
+permissions, `apply_notebook_state`, chart configs, panels, variables and click
+filters, per-cell refresh, and two complete reference dashboards (live FX order book,
 instance monitoring).
 
 The essentials:
